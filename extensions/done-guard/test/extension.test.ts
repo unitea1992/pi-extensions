@@ -116,6 +116,33 @@ describe("done-guard", () => {
 		expect(await settle(settleEvent(`DONE_FILE: ${dir}`))).toBeUndefined();
 	});
 
+	test.skipIf(process.platform === "win32")(
+		"FIFO を指す場合はハングせず通す",
+		async () => {
+			const fifo = join(dir, "result.fifo");
+			const created = Bun.spawnSync(["mkfifo", fifo]);
+			if (created.exitCode !== 0) return;
+			const settle = load().get("agent_before_settle")!;
+			expect(await settle(settleEvent(`DONE_FILE: ${fifo}`))).toBeUndefined();
+		},
+		2000,
+	);
+
+	test("64 KiB を超える通常ファイルで末尾が DONE なら通す", async () => {
+		const out = join(dir, "large-done.md");
+		await writeFile(out, `${"a".repeat(70_000)}\nDONE\n`);
+		const settle = load().get("agent_before_settle")!;
+		expect(await settle(settleEvent(`DONE_FILE: ${out}`))).toBeUndefined();
+	});
+
+	test("64 KiB を超える通常ファイルで末尾が DONE でなければ差し戻す", async () => {
+		const out = join(dir, "large-pending.md");
+		await writeFile(out, `DONE\n${"a".repeat(70_000)}\n`);
+		const settle = load().get("agent_before_settle")!;
+		const result = await settle(settleEvent(`DONE_FILE: ${out}`));
+		expect(result.continue).toBe(true);
+	});
+
 	test("本文が配列形式でも読める", async () => {
 		const out = join(dir, "result.md");
 		const content = [{ type: "text", text: `DONE_FILE: ${out}` }];
