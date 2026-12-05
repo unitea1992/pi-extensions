@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { type FileHandle, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -7,6 +8,8 @@ import { endsWithDone, findOutputPath } from "./find-output.ts";
 /** 1つの出力ファイルにつき差し戻す最大回数。 */
 export const MAX_REMINDERS = 2;
 export const CUSTOM_TYPE = "done-guard";
+const MAX_TAIL_BYTES = 65536;
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
 export function reminderText(path: string): string {
 	return `${path} の最終行に DONE の1行を書いてから終えること（書けない事情があれば、その理由を書いたうえで DONE）。`;
@@ -18,11 +21,31 @@ export function expandHome(path: string): string {
 
 /** ファイルの最終行が DONE なら true、ファイルが無ければ false。それ以外の読み取り失敗は例外。 */
 async function isDone(path: string): Promise<boolean> {
+	let handle: FileHandle;
 	try {
-		return endsWithDone(await readFile(expandHome(path), "utf8"));
+		handle = await open(expandHome(path), OPEN_FLAGS);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return false;
 		throw error;
+	}
+	try {
+		const stat = await handle.stat();
+		if (!stat.isFile()) {
+			throw new Error("Not a regular file");
+		}
+		if (stat.size === 0) return false;
+		const length = Math.min(stat.size, MAX_TAIL_BYTES);
+		const offset = stat.size - length;
+		const buffer = Buffer.allocUnsafe(length);
+		let totalRead = 0;
+		while (totalRead < length) {
+			const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
+			if (bytesRead === 0) break;
+			totalRead += bytesRead;
+		}
+		return endsWithDone(buffer.subarray(0, totalRead).toString("utf8"));
+	} finally {
+		await handle.close();
 	}
 }
 
